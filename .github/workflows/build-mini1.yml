@@ -1,0 +1,61 @@
+name: Build Alisa Voice Mini 1
+on:
+  push:
+    paths:
+      - '.github/workflows/build-mini1.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Checkout pinned Mini 1 source
+        uses: actions/checkout@v4
+        with:
+          repository: ElectWRT/Alisa-ChatGPT-voice-assistant
+          ref: 2e4ab7ec151bae46a5751abf3b2c69d61581e9a1
+          persist-credentials: false
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build make perl clang lld llvm binutils curl xz-utils pkg-config python3 golang-go
+      - name: Fetch and verify upstream dependencies
+        run: |
+          curl -fL --retry 3 -O https://github.com/rison1337/Alisa-ChatGPT-voice-assistant/releases/download/v0.2.0/alisa-voice-sources.tar.gz
+          curl -fL --retry 3 -O https://github.com/rison1337/Alisa-ChatGPT-voice-assistant/releases/download/v0.2.0/alisa-voice-sources.tar.gz.sha256
+          sha256sum -c alisa-voice-sources.tar.gz.sha256
+          tar -xzf alisa-voice-sources.tar.gz --strip-components=1
+          curl -fL --retry 3 -o zig.tar.xz https://ziglang.org/download/0.14.1/zig-x86_64-linux-0.14.1.tar.xz
+          echo '24aeeec8af16c381934a6cd7d95c807a8cb2cf7df9fa40d359aa884195c4716c  zig.tar.xz' | sha256sum -c -
+          mkdir -p engines/native/toolchains
+          tar -xJf zig.tar.xz -C engines/native/toolchains
+      - name: Compile ARMhf glibc 2.23 client
+        run: |
+          python3 engines/native/scripts/build_native.py --jobs 4
+          cmake -S engines/native -B engines/native/build/client -G Ninja -DCMAKE_TOOLCHAIN_FILE="$PWD/engines/native/build/arm/toolchain.cmake" -DCMAKE_BUILD_TYPE=Release -DALISA_USE_NETEQ=ON
+          cmake --build engines/native/build/client --target alisa-standalone --parallel 4
+          python3 engines/native/scripts/build_hooks.py
+          python3 scripts/build_mark.py
+          sh engines/native/scripts/build_mini1_volume.sh
+          python3 scripts/package.py
+          python3 integrations/mini1/build.py
+      - name: Package and inspect
+        run: |
+          python3 scripts/release.py
+          mkdir -p output
+          cp dist/alisa-voice-linux.tar.gz* output/
+          cp build/mini1-integrations/*.yap build/mini1-integrations/*.aliceplugin output/
+          tar -czf output/mini1-native.tar.gz -C assets native
+          cp engines/native/station/mini1-volume-probe output/
+          readelf -h assets/native/bin/alisa-standalone
+          readelf -l assets/native/bin/alisa-standalone
+          (cd output && sha256sum * > SHA256SUMS)
+      - name: Upload compiled artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: alisa-mini1-armhf
+          path: output/
+          if-no-files-found: error
+          retention-days: 14
