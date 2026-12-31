@@ -20,7 +20,7 @@ jobs:
       - name: Install build tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y cmake ninja-build make perl clang lld llvm binutils curl xz-utils pkg-config python3 golang-go
+          sudo apt-get install -y cmake ninja-build make perl clang lld llvm binutils curl xz-utils pkg-config python3 golang-go gcc-arm-linux-gnueabihf
       - name: Fetch and verify upstream dependencies
         run: |
           curl -fL --retry 3 -O https://github.com/rison1337/Alisa-ChatGPT-voice-assistant/releases/download/v0.2.0/alisa-voice-sources.tar.gz
@@ -31,12 +31,32 @@ jobs:
           echo '24aeeec8af16c381934a6cd7d95c807a8cb2cf7df9fa40d359aa884195c4716c  zig.tar.xz' | sha256sum -c -
           mkdir -p engines/native/toolchains
           tar -xJf zig.tar.xz -C engines/native/toolchains
+      - name: Compile and validate ARMhf preloads
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import subprocess
+          p = Path("engines/native/scripts/build_hooks.py")
+          s = p.read_text()
+          archive = subprocess.check_output(["arm-linux-gnueabihf-gcc", "-print-libgcc-file-name"], text=True).strip()
+          assert Path(archive).is_file(), archive
+          old = "'-o',str(ROOT/'build'/(name+'.so'))"
+          assert s.count(old) == 1
+          s = s.replace(old, repr(archive) + ", '-Wl,--exclude-libs,ALL'," + old)
+          s = s.replace("raise RuntimeError('Preload requires an unavailable ARM compiler runtime')", "raise RuntimeError(name + ': unresolved ARM runtime symbols: ' + '; '.join(line for line in symbols.splitlines() if ' UND ' in line and '__aeabi_' in line))")
+          p.write_text(s)
+          PY
+          python3 engines/native/scripts/build_hooks.py
+          for f in engines/native/build/native_agent.so engines/native/build/vqe_tap.so engines/native/build/tts_gate.so engines/native/build/mute_gpio.so; do
+            readelf -h "$f"
+            readelf -d "$f" | grep NEEDED || true
+            readelf --version-info "$f"
+          done
       - name: Compile ARMhf glibc 2.23 client
         run: |
           python3 engines/native/scripts/build_native.py --jobs 4
           cmake -S engines/native -B engines/native/build/client -G Ninja -DCMAKE_TOOLCHAIN_FILE="$PWD/engines/native/build/arm/toolchain.cmake" -DCMAKE_BUILD_TYPE=Release -DALISA_USE_NETEQ=ON
           cmake --build engines/native/build/client --target alisa-standalone --parallel 4
-          python3 engines/native/scripts/build_hooks.py
           python3 scripts/build_mark.py
           sh engines/native/scripts/build_mini1_volume.sh
           python3 scripts/package.py
